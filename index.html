@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10151d">
+<title>Bocchi — Silent Defender</title>
+<style>
+:root{color-scheme:dark;--bg:#10151d;--panel:#1a2430;--muted:#aab6c5;--accent:#a78bfa;--light:#e8d9c5;--dark:#7d6a58}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#263244,var(--bg) 55%);color:#f4f1fa;font-family:system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh;padding:18px}
+main{max-width:760px;margin:auto}.top{display:flex;align-items:center;gap:14px;margin:6px 0 16px}.avatar{width:58px;height:58px;border-radius:18px;background:linear-gradient(145deg,#594b78,#202a3a);display:grid;place-items:center;font-size:30px;border:1px solid #6d5b91}.top h1{font-size:24px;margin:0}.sub{color:var(--muted);font-size:13px}.layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(220px,.7fr);gap:16px;align-items:start}
+.panel{background:rgba(26,36,48,.94);border:1px solid #344154;border-radius:18px;padding:14px;box-shadow:0 12px 34px #0003}
+.board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1;border:5px solid #273242;border-radius:8px;overflow:hidden;touch-action:manipulation}
+.square{border:0;border-radius:0;display:grid;place-items:center;padding:0;position:relative;aspect-ratio:1;font-family:"Segoe UI Symbol","Noto Sans Symbols 2",serif;font-size:clamp(24px,7vw,50px);line-height:1;cursor:pointer;color:#161922;text-shadow:0 1px 1px #fff7}
+.square.light{background:var(--light)}.square.dark{background:var(--dark);color:#fff}
+.square.selected{box-shadow:inset 0 0 0 4px #a78bfa}.square.target:after{content:"";position:absolute;width:25%;height:25%;border-radius:50%;background:#283c34aa}.square.capture:after{content:"";position:absolute;inset:3px;border:4px solid #283c34aa;border-radius:50%}
+.square.last{background-image:linear-gradient(#a78bfa55,#a78bfa55)}
+.square:focus-visible{outline:3px solid #facc15;outline-offset:-3px;z-index:2}
+.coords{position:absolute;font:10px system-ui;opacity:.75;left:4px;top:2px;color:#1a1a1a;text-shadow:none}
+.status{font-weight:650;margin:0 0 10px}.muted{color:var(--muted);font-size:13px;line-height:1.45}.actions{display:flex;gap:8px;margin-top:12px}.actions button,.promotion button{flex:1;border:1px solid #526178;background:#2b394b;color:#fff;border-radius:11px;padding:11px 9px;font-weight:650;cursor:pointer}.actions button.primary{background:#7659b4;border-color:#9476d5}.actions button:disabled{opacity:.45;cursor:not-allowed}
+.moves{max-height:230px;overflow:auto;font:13px ui-monospace,monospace;color:#d9d4e8;white-space:pre-wrap;background:#111923;padding:10px;border-radius:10px;margin-top:10px}
+.pill{display:inline-block;border:1px solid #58627a;border-radius:99px;padding:4px 9px;font-size:11px;color:#d6c8ff;margin-top:7px}
+.promotion{display:none;gap:6px;margin-top:10px}.promotion.show{display:flex}
+.notice{margin-top:12px;padding:10px;border-radius:10px;background:#121b27;color:#c5d0df;font-size:12px;line-height:1.45}
+@media(max-width:650px){body{padding:12px}.layout{grid-template-columns:1fr}.panel.side{order:2}.top h1{font-size:21px}.square{font-size:clamp(28px,10vw,46px)}.moves{max-height:120px}}
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div class="avatar" aria-hidden="true">♟</div>
+    <div><h1>BOCCHI</h1><div class="sub">The Silent Defender · plays Black</div><span class="pill">800-ish training target</span></div>
+  </header>
+  <section class="layout">
+    <div class="panel">
+      <p class="status" id="status">Loading chess engine…</p>
+      <div class="board" id="board" aria-label="Chess board"></div>
+      <div class="promotion" id="promotion">
+        <button data-piece="q">Queen</button><button data-piece="r">Rook</button><button data-piece="b">Bishop</button><button data-piece="n">Knight</button>
+      </div>
+      <div class="actions">
+        <button class="primary" id="new">New game</button>
+        <button id="undo">Undo</button>
+      </div>
+    </div>
+    <aside class="panel side">
+      <p style="margin:0 0 8px;font-weight:700">Bocchi's profile</p>
+      <div class="muted">Black · Defensive · Silent and mysterious</div>
+      <div class="notice" id="engineState">Connecting to Stockfish… The first load may take a moment.</div>
+      <p style="font-weight:700;margin:16px 0 6px">Moves</p>
+      <div class="moves" id="moves">No moves yet.</div>
+      <div class="notice">You play White. Tap a piece, then tap a highlighted square. Bocchi replies as Black. Works best in a modern Android browser with an internet connection.</div>
+    </aside>
+  </section>
+</main>
+<script type="module">
+import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm";
+
+const $ = id => document.getElementById(id);
+const boardEl = $("board"), statusEl = $("status"), movesEl = $("moves");
+const engineState = $("engineState"), promoEl = $("promotion");
+const glyph = { w:{k:"♔",q:"♕",r:"♖",b:"♗",n:"♘",p:"♙"}, b:{k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"} };
+let game = new Chess(), selected = null, legalTargets = [], lastMove = null;
+let worker = null, engineReady = false, thinking = false, promotionMove = null;
+
+function render(){
+  boardEl.innerHTML = "";
+  const files = "abcdefgh";
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+    const sq = files[c]+(8-r), piece = game.get(sq);
+    const btn = document.createElement("button");
+    btn.className = "square "+((r+c)%2===0?"light":"dark");
+    btn.type="button"; btn.setAttribute("aria-label",sq+(piece? " "+piece.color+" "+piece.type:""));
+    if(selected===sq) btn.classList.add("selected");
+    if(legalTargets.includes(sq)) btn.classList.add(piece?"capture":"target");
+    if(lastMove && (lastMove.from===sq||lastMove.to===sq)) btn.classList.add("last");
+    if(piece) btn.textContent = glyph[piece.color][piece.type];
+    if(c===0){const coord=document.createElement("span");coord.className="coords";coord.textContent=8-r;btn.append(coord)}
+    btn.addEventListener("click",()=>tapSquare(sq));
+    boardEl.append(btn);
+  }
+  const hist=game.history();
+  if(!hist.length) movesEl.textContent="No moves yet.";
+  else {
+    let rows=[];
+    for(let i=0;i<hist.length;i+=2) rows.push(`${Math.floor(i/2)+1}. ${hist[i]}${hist[i+1]?"   "+hist[i+1]:""}`);
+    movesEl.textContent=rows.join("\n");
+  }
+  updateStatus();
+  $("undo").disabled = hist.length===0 || thinking;
+}
+function updateStatus(){
+  if(game.isCheckmate()) statusEl.textContent="Checkmate. "+(game.turn()==="w"?"Bocchi wins.":"You win.");
+  else if(game.isDraw()) statusEl.textContent="Draw. A quiet ending.";
+  else if(thinking) statusEl.textContent="Bocchi is thinking…";
+  else if(!engineReady) statusEl.textContent="Waiting for Stockfish…";
+  else statusEl.textContent=game.turn()==="w"?"Your turn — White":"Bocchi to move — Black";
+}
+function clearSelection(){selected=null;legalTargets=[];promoEl.classList.remove("show")}
+function tapSquare(sq){
+  if(thinking || !engineReady || game.isGameOver() || game.turn()!=="w") return;
+  const piece=game.get(sq);
+  if(selected && legalTargets.includes(sq)){
+    const candidates=game.moves({square:selected,verbose:true}).filter(m=>m.to===sq);
+    const needsPromotion=candidates.some(m=>m.flags.includes("p"));
+    if(needsPromotion){promotionMove={from:selected,to:sq};promoEl.classList.add("show");return}
+    makeHumanMove(selected,sq,"q"); return;
+  }
+  if(piece && piece.color==="w"){
+    selected=sq; legalTargets=game.moves({square:sq,verbose:true}).map(m=>m.to);
+  } else clearSelection();
+  render();
+}
+function makeHumanMove(from,to,promotion){
+  try{const move=game.move({from,to,promotion});lastMove=move;clearSelection();render();if(!game.isGameOver()) setTimeout(botMove,120)}
+  catch(e){clearSelection();render()}
+}
+promoEl.querySelectorAll("button").forEach(btn=>btn.addEventListener("click",()=>{
+  if(!promotionMove)return;
+  const p=promotionMove;promotionMove=null;makeHumanMove(p.from,p.to,btn.dataset.piece);
+}));
+function botMove(){
+  if(!engineReady||thinking||game.isGameOver()||game.turn()!=="b")return;
+  thinking=true;updateStatus();$("undo").disabled=true;
+  worker.postMessage("position fen "+game.fen());
+  worker.postMessage("go depth 4");
+}
+function initEngine(){
+  try{
+    const engineJs="https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/stockfish-19-lite-single.js";
+    const engineWasm="https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/stockfish-19-lite-single.wasm";
+    const wrapper=`self.Module={locateFile:(p)=>p.endsWith('.wasm')?'${engineWasm}':p};importScripts('${engineJs}');`;
+    const blob=new Blob([wrapper],{type:"text/javascript"});
+    worker=new Worker(URL.createObjectURL(blob));
+    worker.onmessage=e=>{
+      const line=String(e.data||"");
+      if(line==="uciok"){worker.postMessage("setoption name Skill Level value 0");worker.postMessage("setoption name MultiPV value 1");worker.postMessage("isready")}
+      if(line==="readyok"){engineReady=true;engineState.textContent="Stockfish is ready. Bocchi is quiet, but watching the board.";updateStatus();render()}
+      if(line.startsWith("bestmove")){
+        const uci=line.split(/\s+/)[1];
+        thinking=false;
+        if(uci && uci!=="(none)"){
+          const move=game.move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]||"q"});
+          if(move)lastMove=move;
+        }
+        clearSelection();render();
+      }
+    };
+    worker.onerror=()=>{engineState.textContent="Engine couldn't start in this browser. Try opening this page from a regular HTTPS website and reload.";statusEl.textContent="Engine unavailable."};
+    worker.postMessage("uci");
+  }catch(err){engineState.textContent="Could not start Stockfish: "+err.message}
+}
+$("new").addEventListener("click",()=>{game.reset();lastMove=null;clearSelection();thinking=false;if(worker)worker.postMessage("stop");render()});
+$("undo").addEventListener("click",()=>{if(thinking)return;game.undo();if(game.turn()==="b")game.undo();lastMove=null;clearSelection();render()});
+render();initEngine();
+</script>
+</body>
+</html>
